@@ -1,7 +1,7 @@
-name: both
+name: last-saved
 on:
   push:
-    branches: [try-both]
+    branches: [try-last-saved]
 permissions:
   contents: read
 env:
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [main, fix, input]
+        side: [saved]
     steps:
       - &checkout
         uses: actions/checkout@v7
@@ -34,7 +34,7 @@ jobs:
         run: |
           ref="$FIX_REF"; [ "$SIDE" != main ] || ref="$MAIN_REF"
           git worktree add --detach ../side "$ref"
-          [ "$SIDE" != input ] || python experiment/with_input.py ../side
+          python experiment/last_saved.py ../side
           cd ../side && uv sync --frozen --all-packages --group dev
       - name: go.mod of daprd
         run: |
@@ -74,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        side: [main, fix, input]
+        side: [saved]
     steps:
       - *checkout
       - *python
