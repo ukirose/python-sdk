@@ -19,7 +19,7 @@ lock, starts = threading.Lock(), []
 
 def slow(ctx, _):
     with lock:
-        starts.append([round(time.time() - began, 1), ctx.task_execution_id])
+        starts.append([round(time.time() - began, 1), ctx.get_inner_context().task_execution_id])
     time.sleep(8)
     return 'done'
 
