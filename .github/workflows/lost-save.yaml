@@ -1,0 +1,60 @@
+name: lost-save
+on:
+  push:
+    branches: [try-lost-save]
+permissions:
+  contents: read
+env:
+  DAPR_COMMIT: e402d519a45e59bf3b98db5ba3f5736a28f7c6c2
+  MAIN_REF: 71216aff90b5aa2da1f5699c39831b9fd56fdd82
+  FIX_REF: ''
+jobs:
+  count:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@v10.3.0
+      - name: One checkout for each side
+        run: |
+          git worktree add ../main "$MAIN_REF"
+          (cd ../main && uv sync --frozen --all-packages --group dev)
+          if [ -n "$FIX_REF" ]; then
+            git worktree add ../fix "$FIX_REF"
+            (cd ../fix && uv sync --frozen --all-packages --group dev)
+          fi
+      - name: go.mod of daprd
+        run: |
+          mkdir -p "$RUNNER_TEMP/dapr-mod"
+          curl -fsSL "https://raw.githubusercontent.com/dapr/dapr/$DAPR_COMMIT/go.mod" -o "$RUNNER_TEMP/dapr-mod/go.mod"
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ runner.temp }}/dapr-mod/go.mod
+          cache: false
+      - uses: dapr/.github/.github/actions/setup-dapr-cli@main
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dapr/.github/.github/actions/setup-dapr-runtime@main
+        with:
+          commit: ${{ env.DAPR_COMMIT }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Count
+        run: |
+          mkdir -p state && cp tests/integration/resources/statestore.yaml state/
+          sides="main"; [ -z "$FIX_REF" ] || sides="main fix"
+          one() { uv run --project "../$1" --no-sync python experiment/lost_save.py "$1" "$2" "$3" state | tail -1 | tee -a result.jsonl; }
+          for n in 1 2 3 4 5; do for s in $sides; do one "$s" 1 "$n"; done; done
+          for n in 1 2; do for s in $sides; do one "$s" 0 "$n"; done; done
+          { echo '```'; cat result.jsonl; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lost-save
+          path: |
+            result.jsonl
+            daprd-*.log
