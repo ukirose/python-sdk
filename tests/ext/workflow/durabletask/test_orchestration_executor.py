@@ -17,6 +17,7 @@ import pytest
 
 import dapr.ext.workflow._durabletask.internal.helpers as helpers
 import dapr.ext.workflow._durabletask.internal.protos as pb
+from dapr.ext.workflow import DaprWorkflowContext, alternate_name
 from dapr.ext.workflow._durabletask import task, worker
 
 logging.basicConfig(
@@ -2589,6 +2590,342 @@ def test_activity_retry_task_execution_id_stable_across_retries():
 
     # Both retry timers must carry the SAME taskExecutionId
     assert second_task_execution_id == first_task_execution_id
+
+
+def _execution_started(name: str, instance_id: str = TEST_INSTANCE_ID, execution_id: str = ''):
+    event = helpers.new_execution_started_event(name, instance_id, encoded_input=None)
+    if execution_id:
+        event.executionStarted.workflowInstance.executionId.value = execution_id
+    return event
+
+
+def _marked_as_rerun(event: pb.HistoryEvent) -> pb.HistoryEvent:
+    getattr(
+        event, event.WhichOneof('eventType')
+    ).rerunParentInstanceInfo.instanceID = 'source-instance'
+    return event
+
+
+def _execute(registry, old_events, new_events, instance_id: str = TEST_INSTANCE_ID):
+    executor = worker._OrchestrationExecutor(registry, TEST_LOGGER)
+    return executor.execute(instance_id, old_events, new_events).actions
+
+
+def _task_execution_ids(actions) -> list[str]:
+    return [a.scheduleTask.taskExecutionId for a in actions if a.HasField('scheduleTask')]
+
+
+TURN_TIME = datetime(2026, 1, 1, 12, 0, 0)
+LATER_TURN_TIME = TURN_TIME + timedelta(seconds=5)
+
+# What new_guid() returns for TEST_INSTANCE_ID at TURN_TIME, by position. Workflows in flight
+# across an SDK upgrade replay against these values, so they must never change.
+GUIDS_AT_TURN_TIME = [
+    '137df23c-6fc8-5fc2-a5ef-1bbf33229af9',
+    '39be19e0-1651-5d0c-b656-2968c92a0cb0',
+    '245bc14d-c583-5f98-9c04-9218be37f414',
+]
+
+
+def test_task_execution_ids_are_stable_when_a_turn_runs_again():
+    """A turn whose save failed runs again at a later time. It must schedule its
+    activities under the same IDs, because the sidecar joins repeats by them."""
+    retry_policy = task.RetryPolicy(
+        first_retry_interval=timedelta(seconds=1), max_number_of_attempts=3
+    )
+
+    def orchestrator(ctx: task.OrchestrationContext, _):
+        yield task.when_all(
+            [ctx.call_activity('act'), ctx.call_activity('act', retry_policy=retry_policy)]
+        )
+        yield ctx.call_activity('act')
+
+    registry = worker._Registry()
+    name = registry.add_orchestrator(orchestrator)
+    started = _execution_started(name, execution_id='exec-1')
+
+    def first_turn(now: datetime):
+        return _execute(registry, [], [helpers.new_workflow_started_event(now), started])
+
+    def second_turn(now: datetime):
+        old_events = [
+            helpers.new_workflow_started_event(TURN_TIME),
+            started,
+            helpers.new_task_scheduled_event(1, 'act'),
+            helpers.new_task_scheduled_event(2, 'act'),
+        ]
+        new_events = [
+            helpers.new_workflow_started_event(now),
+            helpers.new_task_completed_event(1),
+            helpers.new_task_completed_event(2),
+        ]
+        return _execute(registry, old_events, new_events)
+
+    first_ids = _task_execution_ids(first_turn(TURN_TIME))
+    second_ids = _task_execution_ids(second_turn(TURN_TIME))
+    assert len(first_ids) == 2
+    assert len(second_ids) == 1
+    assert len({*first_ids, *second_ids}) == 3
+
+    assert _task_execution_ids(first_turn(LATER_TURN_TIME)) == first_ids
+    assert _task_execution_ids(second_turn(LATER_TURN_TIME)) == second_ids
+
+
+def test_task_execution_id_differs_by_instance_execution_and_activity():
+    def orchestrator(ctx: task.OrchestrationContext, _):
+        yield ctx.call_activity('early' if ctx.current_utc_datetime == TURN_TIME else 'late')
+
+    registry = worker._Registry()
+    name = registry.add_orchestrator(orchestrator)
+
+    def scheduled_id(instance_id: str, execution_id: str, now: datetime = TURN_TIME) -> str:
+        new_events = [
+            helpers.new_workflow_started_event(now),
+            _execution_started(name, instance_id, execution_id),
+        ]
+        [scheduled] = _task_execution_ids(_execute(registry, [], new_events, instance_id))
+        return scheduled
+
+    ids = {
+        scheduled_id('a', 'exec-1'),
+        scheduled_id('a', 'exec-2'),
+        scheduled_id('b', 'exec-1'),
+        scheduled_id('a', 'exec-1', LATER_TURN_TIME),
+    }
+    assert len(ids) == 4
+
+
+def say_hello(ctx, _):
+    pass
+
+
+@alternate_name('say_hello')
+def renamed_activity(ctx, _):
+    pass
+
+
+@pytest.mark.parametrize(
+    'call_activity',
+    [
+        lambda ctx, **kwargs: ctx.call_activity('say_hello', **kwargs),
+        lambda ctx, **kwargs: ctx.call_activity(say_hello, **kwargs),
+        lambda ctx, **kwargs: DaprWorkflowContext(ctx).call_activity(renamed_activity, **kwargs),
+    ],
+    ids=['string', 'function', 'alternate_name'],
+)
+@pytest.mark.parametrize(
+    'kwargs', [{}, {'input': 'ignored'}, {'app_id': 'other-app'}], ids=['plain', 'input', 'app_id']
+)
+def test_task_execution_id_has_a_fixed_value(call_activity, kwargs):
+    """The expected values come from nextTaskExecutionID() of durabletask-go."""
+
+    def orchestrator(ctx: task.OrchestrationContext, _):
+        yield task.when_all([call_activity(ctx, **kwargs), call_activity(ctx, **kwargs)])
+
+    registry = worker._Registry()
+    name = registry.add_orchestrator(orchestrator)
+    new_events = [
+        helpers.new_workflow_started_event(TURN_TIME),
+        _execution_started(name, execution_id='exec-1'),
+    ]
+    assert _task_execution_ids(_execute(registry, [], new_events)) == [
+        '874cf52a-4c83-583d-90e6-d7062942845b',
+        'dbd461af-c423-577e-b616-b4d7eb4c8471',
+    ]
+
+
+def test_task_execution_id_has_a_fixed_value_for_non_ascii_names():
+    """The expected value comes from nextTaskExecutionID() of durabletask-go."""
+
+    def orchestrator(ctx: task.OrchestrationContext, _):
+        yield ctx.call_activity('確認')
+
+    registry = worker._Registry()
+    name = registry.add_orchestrator(orchestrator)
+    new_events = [_execution_started(name, '注文-1', 'exec-1')]
+    assert _task_execution_ids(_execute(registry, [], new_events, '注文-1')) == [
+        '0847b127-00c2-5b3d-b07c-fe20e756e7da'
+    ]
+
+
+def test_task_execution_id_without_execution_id_comes_from_new_guid():
+    def orchestrator(ctx: task.OrchestrationContext, _):
+        yield task.when_all([ctx.call_activity('act'), ctx.call_activity('act')])
+
+    registry = worker._Registry()
+    name = registry.add_orchestrator(orchestrator)
+    no_instance = _execution_started(name)
+    no_instance.executionStarted.ClearField('workflowInstance')
+    empty_execution_id = _execution_started(name)
+    empty_execution_id.executionStarted.workflowInstance.executionId.value = ''
+
+    for started in (_execution_started(name), no_instance, empty_execution_id):
+        new_events = [helpers.new_workflow_started_event(TURN_TIME), started]
+        assert _task_execution_ids(_execute(registry, [], new_events)) == GUIDS_AT_TURN_TIME[:2]
+
+
+@pytest.mark.parametrize(
+    'schedule, history',
+    [
+        (
+            lambda ctx: ctx.call_activity('first'),
+            [
+                _marked_as_rerun(helpers.new_task_scheduled_event(1, 'first')),
+                helpers.new_task_completed_event(1),
+            ],
+        ),
+        (
+            lambda ctx: ctx.create_timer(timedelta(seconds=1)),
+            [
+                _marked_as_rerun(helpers.new_timer_created_event(1, TURN_TIME)),
+                helpers.new_timer_fired_event(1, TURN_TIME),
+            ],
+        ),
+        (
+            lambda ctx: ctx.call_sub_orchestrator('child'),
+            [
+                _marked_as_rerun(helpers.new_child_workflow_created_event(1, 'child', 'child-id')),
+                helpers.new_child_workflow_completed_event(1),
+            ],
+        ),
+    ],
+    ids=['activity', 'timer', 'child_workflow'],
+)
+def test_task_execution_id_in_a_rerun_comes_from_new_guid(schedule, history):
+    """A sidecar up to 1.19 copies the execution ID of the source into a rerun. Two
+    reruns into one instance ID would share derived IDs, and the second would hang."""
+
+    def orchestrator(ctx: task.OrchestrationContext, _):
+        yield schedule(ctx)
+        ctx.new_guid()
+        yield ctx.call_activity('second')
+
+    registry = worker._Registry()
+    name = registry.add_orchestrator(orchestrator)
+    created, finished = history
+
+    def scheduled_ids(now: datetime) -> list[str]:
+        old_events = [
+            helpers.new_workflow_started_event(TURN_TIME - timedelta(days=1)),
+            _execution_started(name, execution_id='exec-1'),
+            created,
+        ]
+        return _task_execution_ids(
+            _execute(registry, old_events, [helpers.new_workflow_started_event(now), finished])
+        )
+
+    # Only the first activity calls new_guid(), so its position differs by one.
+    position = 2 if created.HasField('taskScheduled') else 1
+    assert scheduled_ids(TURN_TIME) == [GUIDS_AT_TURN_TIME[position]]
+    assert scheduled_ids(LATER_TURN_TIME) != scheduled_ids(TURN_TIME)
+
+
+def test_task_execution_id_of_a_rerun_target_sibling_comes_from_new_guid():
+    """A rerun keeps no event of the activities scheduled together with its target, so
+    they are scheduled again, before the replay reaches the event with the mark."""
+
+    def orchestrator(ctx: task.OrchestrationContext, _):
+        yield task.when_all([ctx.call_activity('target'), ctx.call_activity('sibling')])
+
+    registry = worker._Registry()
+    name = registry.add_orchestrator(orchestrator)
+    old_events = [
+        helpers.new_workflow_started_event(TURN_TIME),
+        _execution_started(name, execution_id='exec-1'),
+        _marked_as_rerun(helpers.new_task_scheduled_event(1, 'target')),
+    ]
+    new_events = [
+        helpers.new_workflow_started_event(LATER_TURN_TIME),
+        helpers.new_task_completed_event(1),
+    ]
+    assert _task_execution_ids(_execute(registry, old_events, new_events)) == [
+        GUIDS_AT_TURN_TIME[1]
+    ]
+
+
+@pytest.mark.parametrize('execution_id', ['', 'exec-1'])
+def test_scheduling_an_activity_keeps_the_position_of_new_guid(execution_id):
+    def orchestrator(ctx: task.OrchestrationContext, _):
+        guids = [str(ctx.new_guid())]
+        ctx.call_activity('act')
+        guids.append(str(ctx.new_guid()))
+        return guids
+
+    registry = worker._Registry()
+    name = registry.add_orchestrator(orchestrator)
+    new_events = [
+        helpers.new_workflow_started_event(TURN_TIME),
+        _execution_started(name, execution_id=execution_id),
+    ]
+    complete_action = _execute(registry, [], new_events)[-1].completeWorkflow
+    assert json.loads(complete_action.result.value) == [
+        GUIDS_AT_TURN_TIME[0],
+        GUIDS_AT_TURN_TIME[2],
+    ]
+
+
+def test_failed_activity_call_keeps_the_position_of_new_guid():
+    def orchestrator(ctx: task.OrchestrationContext, _):
+        with pytest.raises(ValueError):
+            ctx.call_activity(lambda ctx, _: None)
+        return str(ctx.new_guid())
+
+    registry = worker._Registry()
+    name = registry.add_orchestrator(orchestrator)
+    new_events = [
+        helpers.new_workflow_started_event(TURN_TIME),
+        _execution_started(name, execution_id='exec-1'),
+    ]
+    complete_action = _execute(registry, [], new_events)[-1].completeWorkflow
+    assert json.loads(complete_action.result.value) == GUIDS_AT_TURN_TIME[1]
+
+
+@pytest.mark.parametrize(
+    'scheduled_id, failed_id, expected_id',
+    [
+        # What an SDK that took the ID from new_guid() has recorded.
+        (GUIDS_AT_TURN_TIME[0], GUIDS_AT_TURN_TIME[0], GUIDS_AT_TURN_TIME[0]),
+        # The sidecar writes no ID into a failure of its own, such as a denied access.
+        ('recorded', '', 'recorded'),
+        ('', 'recorded', 'recorded'),
+        # The failure can come from a run that a lost turn had started.
+        ('recorded', 'from-lost-turn', 'from-lost-turn'),
+    ],
+)
+def test_activity_retry_keeps_the_recorded_task_execution_id(scheduled_id, failed_id, expected_id):
+    """A retry chain keeps its ID when the SDK would now give it another one: after an
+    upgrade, or when the sidecar saves another execution ID than it sent."""
+
+    def orchestrator(ctx: task.OrchestrationContext, _):
+        yield ctx.call_activity(
+            'act',
+            retry_policy=task.RetryPolicy(
+                first_retry_interval=timedelta(seconds=1), max_number_of_attempts=3
+            ),
+        )
+
+    registry = worker._Registry()
+    name = registry.add_orchestrator(orchestrator)
+    scheduled = helpers.new_task_scheduled_event(1, 'act')
+    scheduled.taskScheduled.taskExecutionId = scheduled_id
+    failed = helpers.new_task_failed_event(1, ValueError('failed'))
+    failed.taskFailed.taskExecutionId = failed_id
+    old_events = [
+        helpers.new_workflow_started_event(TURN_TIME),
+        _execution_started(name, execution_id='exec-1'),
+        scheduled,
+    ]
+    new_events = [helpers.new_workflow_started_event(LATER_TURN_TIME), failed]
+    [retry_timer] = _execute(registry, old_events, new_events)
+    assert retry_timer.createTimer.activityRetry.taskExecutionId == expected_id
+
+    fire_at = LATER_TURN_TIME + timedelta(seconds=1)
+    old_events += [*new_events, helpers.new_timer_created_event(2, fire_at)]
+    new_events = [
+        helpers.new_workflow_started_event(fire_at),
+        helpers.new_timer_fired_event(2, fire_at),
+    ]
+    assert _task_execution_ids(_execute(registry, old_events, new_events)) == [expected_id]
 
 
 def test_child_workflow_retry_timer_sets_child_workflow_retry_origin():

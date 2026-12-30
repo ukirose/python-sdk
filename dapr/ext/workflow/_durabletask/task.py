@@ -532,6 +532,11 @@ class RetryableTask(CompletableTask[T]):
         self._app_id = app_id
         self._propagation = propagation
 
+    def keep_task_execution_id(self, recorded_id: str) -> None:
+        """Use the ID from the history, if it has one, for all further attempts."""
+        if recorded_id:
+            self._task_execution_id = recorded_id
+
     def increment_attempt_count(self) -> None:
         self._attempt_count += 1
 
@@ -708,8 +713,11 @@ class ActivityContext:
         """Get the task execution ID associated with this activity invocation.
 
         The task execution ID is a UUID that is stable across retry attempts
-        of the same activity call. It can be used for idempotency and
-        deduplication when an activity may be retried.
+        of the same activity call. It also stays the same when the sidecar
+        fails to save the workflow after the call and runs that step again,
+        except in a rerun workflow and, with Dapr 1.19 or older, for calls
+        made in the step that continues a workflow as new. It can be used for
+        idempotency and deduplication when an activity may run more than once.
 
         Returns
         -------
