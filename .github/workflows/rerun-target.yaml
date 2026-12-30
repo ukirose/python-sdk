@@ -1,0 +1,51 @@
+name: rerun-target
+on:
+  push:
+    branches: [try-rerun]
+permissions:
+  contents: read
+env:
+  MAIN_REF: 71216aff90b5aa2da1f5699c39831b9fd56fdd82
+  FIX_REF: ''
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@v10.3.0
+      - name: One checkout for each side
+        run: |
+          git worktree add ../main "$MAIN_REF"
+          git worktree add --detach ../naive "$MAIN_REF"
+          python experiment/patch.py ../naive planA
+          [ -z "$FIX_REF" ] || git worktree add ../fix "$FIX_REF"
+          for s in ../main ../naive ../fix; do [ ! -d "$s" ] || (cd "$s" && uv sync --frozen --all-packages --group dev); done
+      - uses: dapr/.github/.github/actions/setup-dapr-cli@main
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dapr/.github/.github/actions/setup-dapr-runtime@main
+        with:
+          version: 1.19.3
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Rerun twice into one ID
+        run: |
+          "$HOME/.dapr/bin/daprd" --version
+          mkdir -p state && cp tests/integration/resources/statestore.yaml state/
+          sides="main naive"; [ -z "$FIX_REF" ] || sides="main naive fix"
+          for n in 1 2 3; do for s in $sides; do
+            uv run --project "../$s" --no-sync python experiment/rerun_target.py "$s" "$n" state | tail -1 | tee -a result.jsonl
+          done; done
+          { echo '```'; cat result.jsonl; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rerun-target
+          path: |
+            result.jsonl
+            daprd-*.log
