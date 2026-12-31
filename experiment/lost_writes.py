@@ -76,7 +76,7 @@ try:
     refused = redis('set', 'probe', '1')
     time.sleep(refuse_seconds)
     redis('config', 'set', 'min-replicas-to-write', '0')
-    state = client.wait_for_workflow_completion(instance, timeout_in_seconds=100)
+    state = client.wait_for_workflow_completion(instance, timeout_in_seconds=int(os.environ.get('WAIT', '100')))
     status = f'{state.runtime_status.name} {state.serialized_output} after {time.time() - began:.0f} s'
 except TimeoutError:
     status = f'NOT FINISHED after {time.time() - began:.0f} s'

@@ -1,4 +1,4 @@
-name: results from another app on the newest daprd
+name: how long it hangs, and longer outages
 on:
   push:
     branches: [try-final]
@@ -38,15 +38,17 @@ jobs:
   writes:
     needs: daprd
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         kind: [asis, kept]
-        side: [main, old]
-        mode: [other, same]
+        side: [old]
+        mode: [other]
+        saves: [45, 120, 300]
     env:
       SIDE: ${{ matrix.side }}
+      WAIT: ${{ matrix.saves == 45 && '900' || '300' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -74,14 +76,14 @@ jobs:
         run: |
           install -m 755 built/daprd "$HOME/.dapr/bin/daprd"
           mkdir -p state && cp tests/integration/resources/statestore.yaml state/
-          for n in 1 2 3; do
-            timeout 300 uv run --project ../side --no-sync python experiment/lost_writes.py "$SIDE" ${{ matrix.mode }} 45 "$n" state 2>>stderr.log | tail -1 | tee -a result.jsonl
+          for n in 1; do
+            timeout 1300 uv run --project ../side --no-sync python experiment/lost_writes.py "$SIDE" ${{ matrix.mode }} ${{ matrix.saves }} "$n" state 2>>stderr.log | tail -1 | tee -a result.jsonl
           done
           grep -v WARNING stderr.log | tail -8
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: writes-${{ matrix.kind }}-${{ matrix.side }}-${{ matrix.mode }}
+          name: writes-${{ matrix.kind }}-${{ matrix.side }}-${{ matrix.mode }}-${{ matrix.saves }}
           path: |
             result.jsonl
             stderr.log
