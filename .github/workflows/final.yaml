@@ -1,0 +1,68 @@
+name: final
+on:
+  push:
+    branches: [try-final]
+permissions:
+  contents: read
+env:
+  DAPR_COMMIT: e402d519a45e59bf3b98db5ba3f5736a28f7c6c2
+  MAIN_REF: 71216aff90b5aa2da1f5699c39831b9fd56fdd82
+  FIX_REF: d6cecc1562895c5571104c10b84ec93423b42225
+jobs:
+  lost-save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [main]
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - &python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - &uv
+        uses: astral-sh/setup-uv@v10.3.0
+      - &side
+        name: Checkout of the side
+        env:
+          SIDE: ${{ matrix.side }}
+        run: |
+          ref="$FIX_REF"; [ "$SIDE" != main ] || ref="$MAIN_REF"
+          git worktree add --detach ../side "$ref"
+          cd ../side && uv sync --frozen --all-packages --group dev
+      - name: go.mod of daprd
+        run: |
+          mkdir -p "$RUNNER_TEMP/dapr-mod"
+          curl -fsSL "https://raw.githubusercontent.com/dapr/dapr/$DAPR_COMMIT/go.mod" -o "$RUNNER_TEMP/dapr-mod/go.mod"
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: ${{ runner.temp }}/dapr-mod/go.mod
+          cache: false
+      - &cli
+        uses: dapr/.github/.github/actions/setup-dapr-cli@main
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dapr/.github/.github/actions/setup-dapr-runtime@main
+        with:
+          commit: ${{ env.DAPR_COMMIT }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Count
+        env:
+          SIDE: ${{ matrix.side }}
+        run: |
+          mkdir -p state && cp tests/integration/resources/statestore.yaml state/
+          one() { uv run --project ../side --no-sync python experiment/lost_save.py "$SIDE" "$1" "$2" state "$3" | tail -1 | tee -a result.jsonl; }
+          uv run --project ../side --no-sync python experiment/lost_later.py "$SIDE" 1 state | tail -1 | tee -a result.jsonl
+      - &upload
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ github.job }}-${{ matrix.side }}
+          path: |
+            result.jsonl
+            daprd-*.log
