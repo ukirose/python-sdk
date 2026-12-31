@@ -8,48 +8,17 @@ env:
   MAIN_REF: 71216aff90b5aa2da1f5699c39831b9fd56fdd82
   FIX_REF: cd02153ec02b1fb1b8e9b5f23a8bafa9eec9c4a1
 jobs:
-  daprd:
+  rerun:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        dapr: [v1.18.12, v1.19.3, e402d519a45e59bf3b98db5ba3f5736a28f7c6c2]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
-        with:
-          repository: dapr/dapr
-          ref: ${{ matrix.dapr }}
-          path: dapr
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: dapr/go.mod
-          cache: false
-      - name: Build
-        env:
-          DAPR: ${{ matrix.dapr }}
-        run: |
-          case "$DAPR" in v*) python experiment/fail_turn.py dapr ;; esac
-          cd dapr && git diff && CGO_ENABLED=0 go build -tags allcomponents -o ../daprd ./cmd/daprd
-      - uses: actions/upload-artifact@v7
-        with:
-          name: daprd-${{ matrix.dapr }}
-          path: daprd
-  lost-save:
-    needs: daprd
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        dapr: [v1.18.12, v1.19.3, e402d519a45e59bf3b98db5ba3f5736a28f7c6c2]
         side: [main, fix]
-        mode: [fast, fastlater, plain, order, later]
+        mode: [plain, again]
     env:
       SIDE: ${{ matrix.side }}
       MODE: ${{ matrix.mode }}
-      DAPR: ${{ matrix.dapr }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,28 +37,12 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: dapr/.github/.github/actions/setup-dapr-runtime@main
         with:
-          version: ${{ matrix.dapr == 'v1.18.12' && '1.18.12' || '1.19.3' }}
+          version: 1.19.3
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/download-artifact@v8
-        with:
-          name: daprd-${{ matrix.dapr }}
-          path: built
-      - name: Count
+      - name: Rerun twice into one ID
         run: |
-          install -m 755 built/daprd "$HOME/.dapr/bin/daprd"
+          "$HOME/.dapr/bin/daprd" --version
           mkdir -p state && cp tests/integration/resources/statestore.yaml state/
           for n in 1 2 3; do
-            case "$MODE" in
-              *later) set -- experiment/lost_later.py "$SIDE" "$n" state "$MODE" ;;
-              *) set -- experiment/lost_save.py "$SIDE" 1 "$n" state "$MODE" ;;
-            esac
-            uv run --project ../side --no-sync python "$@" 2>>stderr.log | tail -1 | tee -a result.jsonl
+            uv run --project ../side --no-sync python experiment/rerun_target.py "$SIDE" "$n" state "$MODE" | tail -1 | tee -a result.jsonl
           done
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: result-${{ matrix.dapr }}-${{ matrix.side }}-${{ matrix.mode }}
-          path: |
-            result.jsonl
-            stderr.log
-            daprd-*.log
