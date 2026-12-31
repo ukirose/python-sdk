@@ -1,7 +1,7 @@
-name: the final commit, outages of different length
+name: restart of the workflow's daprd, Redis works
 on:
   push:
-    branches: [try-outage-2]
+    branches: [try-restart]
 permissions:
   contents: read
   actions: read
@@ -33,8 +33,8 @@ jobs:
       max-parallel: 20
       matrix:
         n: [1, 2, 3, 4, 5]
-        outage: [45 refuse, 75 refuse, 105 refuse, 300 refuse, 45 hang, 75 hang]
-        dapr: [final]
+        outage: [9 20, 9 100, 15 20]
+        dapr: [released, final]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -49,18 +49,19 @@ jobs:
           version: 1.19.3
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/download-artifact@v8
+        if: matrix.dapr == 'final'
         with:
           name: daprd-${{ matrix.dapr }}
           path: built
       - name: Count
         run: |
-          install -m 755 built/daprd "$HOME/.dapr/bin/daprd"
+          if [ -f built/daprd ]; then install -m 755 built/daprd "$HOME/.dapr/bin/daprd"; fi
           cd experiment/dotnet && mkdir -p state && cp ../../tests/integration/resources/statestore.yaml state/
-          ./run.sh ${{ matrix.outage }}
+          ./restart.sh ${{ matrix.outage }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: outage-${{ matrix.dapr }}-${{ matrix.outage }}-${{ matrix.n }}
+          name: restart-${{ matrix.dapr }}-${{ matrix.outage }}-${{ matrix.n }}
           path: |
             experiment/dotnet/*.log
             experiment/dotnet/*.txt

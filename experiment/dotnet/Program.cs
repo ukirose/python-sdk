@@ -47,6 +47,12 @@ public sealed class Flow : Workflow<string, string>
 {
     public override async Task<string> RunAsync(WorkflowContext context, string other)
     {
+        var fanOut = other.Split('|');
+        if (fanOut.Length == 2)
+        {
+            var calls = Enumerable.Range(0, int.Parse(fanOut[1])).Select(i => context.CallActivityAsync<string>(nameof(Quick), $"{i}", new WorkflowTaskOptions(TargetAppId: fanOut[0])));
+            return $"{(await Task.WhenAll(calls)).Length}";
+        }
         await context.CreateTimer(TimeSpan.FromSeconds(6));
         return await context.CallActivityAsync<string>(nameof(Quick), "x", new WorkflowTaskOptions(TargetAppId: other));
     }
@@ -56,8 +62,22 @@ public sealed class Quick : WorkflowActivity<string, string>
 {
     public override async Task<string> RunAsync(WorkflowActivityContext context, string input)
     {
+        Stop.Once();
         Console.WriteLine($"START {context.TaskExecutionKey}");
         await Task.Delay(100);
         return "done";
+    }
+}
+
+// The first activity stops the daprd of the workflow, whose process id is in flow.pid, with the signal STOP_SIGNAL.
+public static class Stop
+{
+    private static int done;
+    [System.Runtime.InteropServices.DllImport("libc")] private static extern int kill(int pid, int signal);
+    public static void Once()
+    {
+        if (!File.Exists("flow.pid") || Interlocked.Exchange(ref done, 1) != 0) return;
+        var result = kill(int.Parse(File.ReadAllText("flow.pid")), int.Parse(Environment.GetEnvironmentVariable("STOP_SIGNAL")!));
+        Console.WriteLine($"STOPPED {result}");
     }
 }
