@@ -1,34 +1,25 @@
-name: Go SDK, results from another app
+name: .NET SDK, results from another app
 on:
   push:
-    branches: [try-go]
+    branches: [try-dotnet]
 permissions:
   contents: read
   actions: read
 jobs:
-  go:
+  dotnet:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         dapr: [released, asis, kept]
-        durabletask: [v0.16.0, v0.16.1-0.20261221163456-ae8875ebffb7]
+        n: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-dotnet@v5
         with:
-          go-version: '1.27.5'
-          cache: false
-      - name: Build
-        run: |
-          cd experiment/go
-          go mod init trial
-          go get github.com/dapr/go-sdk@440a6acce2c3e76b73b7147287c1b0202c98fd93
-          go get github.com/dapr/durabletask-go@${{ matrix.durabletask }}
-          go mod tidy
-          go build -o trial .
-          grep -E 'dapr/' go.mod
+          dotnet-version: '10.0.x'
+      - run: cd experiment/dotnet && dotnet publish -c Release -o out
       - uses: dapr/.github/.github/actions/setup-dapr-cli@main
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -46,13 +37,13 @@ jobs:
       - name: Count
         run: |
           [ ! -f built/daprd ] || install -m 755 built/daprd "$HOME/.dapr/bin/daprd"
-          cd experiment/go && mkdir -p state && cp ../../tests/integration/resources/statestore.yaml state/
-          for n in 1 2 3; do ./run.sh "$n"; done
-          tail -5 flow-1.log other-1.log | cut -c1-300
+          cd experiment/dotnet && mkdir -p state && cp ../../tests/integration/resources/statestore.yaml state/
+          ./run.sh ${{ matrix.n }}
+          tail -5 flow-*.log other-*.log | cut -c1-300
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: go-${{ matrix.dapr }}-${{ matrix.durabletask }}
+          name: net-${{ matrix.dapr }}-${{ matrix.n }}
           path: |
-            experiment/go/*.log
-            experiment/go/result.txt
+            experiment/dotnet/*.log
+            experiment/dotnet/result.txt

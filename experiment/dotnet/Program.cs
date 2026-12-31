@@ -1,0 +1,52 @@
+// The released .NET SDK in the same trial as lost_writes.py. Usage: trial flow OTHER_APP | trial other
+using Dapr.Workflow;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+
+var role = args[0];
+var host = Host.CreateDefaultBuilder().ConfigureServices(services => services.AddDaprWorkflow(options =>
+{
+    if (role == "flow") options.RegisterWorkflow<Flow>();
+    else options.RegisterActivity<Quick>();
+})).Build();
+await host.StartAsync();
+if (role != "flow")
+{
+    await host.WaitForShutdownAsync();
+    return;
+}
+await using var scope = host.Services.CreateAsyncScope();
+var client = scope.ServiceProvider.GetRequiredService<DaprWorkflowClient>();
+await Task.Delay(3000);
+var began = DateTime.UtcNow;
+var id = await client.ScheduleNewWorkflowAsync(nameof(Flow), null, args[1]);
+Console.WriteLine("SCHEDULED");
+using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(148));
+try
+{
+    var state = await client.WaitForWorkflowCompletionAsync(id, cancellation: wait.Token);
+    Console.WriteLine($"RESULT {state.RuntimeStatus} after {(DateTime.UtcNow - began).TotalSeconds:F0} s");
+}
+catch (Exception e)
+{
+    Console.WriteLine($"RESULT not finished after {(DateTime.UtcNow - began).TotalSeconds:F0} s: {e.GetType().Name}");
+}
+
+public sealed class Flow : Workflow<string, string>
+{
+    public override async Task<string> RunAsync(WorkflowContext context, string other)
+    {
+        await context.CreateTimer(TimeSpan.FromSeconds(6));
+        return await context.CallActivityAsync<string>(nameof(Quick), "x", new WorkflowTaskOptions(TargetAppId: other));
+    }
+}
+
+public sealed class Quick : WorkflowActivity<string, string>
+{
+    public override async Task<string> RunAsync(WorkflowActivityContext context, string input)
+    {
+        Console.WriteLine($"START {context.TaskExecutionKey}");
+        await Task.Delay(100);
+        return "done";
+    }
+}
