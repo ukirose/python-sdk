@@ -1,61 +1,37 @@
-name: final
+name: unit tests of ce45174
 on:
   push:
     branches: [try-final]
 permissions:
   contents: read
-  actions: read
-env:
-  MAIN_REF: 71216aff90b5aa2da1f5699c39831b9fd56fdd82
-  NEW_REF: ce4517429fb0e638fc55056b9caf69870ccdac32
 jobs:
-  all:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+  unit:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        dapr: [v1.18.12, v1.19.3, e402d519a45e59bf3b98db5ba3f5736a28f7c6c2]
-        mode: [fast, fastlater, plain, order, later]
         include:
-          - {dapr: released, mode: rerun-plain}
-          - {dapr: released, mode: rerun-again}
-    env:
-      MODE: ${{ matrix.mode }}
+          - {os: ubuntu-latest, python: '3.10'}
+          - {os: ubuntu-latest, python: '3.11'}
+          - {os: ubuntu-latest, python: '3.12'}
+          - {os: ubuntu-latest, python: '3.13'}
+          - {os: ubuntu-latest, python: '3.14'}
+          - {os: windows-latest, python: '3.10'}
+          - {os: windows-latest, python: '3.13'}
+          - {os: macos-26, python: '3.10'}
+          - {os: macos-26, python: '3.13'}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          ref: ce4517429fb0e638fc55056b9caf69870ccdac32
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.13'
+          python-version: ${{ matrix.python }}
       - uses: astral-sh/setup-uv@v10.3.0
-      - run: |
-          git worktree add --detach ../side "$NEW_REF"
-          cd ../side && uv sync --frozen --all-packages --group dev
-      - uses: dapr/.github/.github/actions/setup-dapr-cli@main
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: dapr/.github/.github/actions/setup-dapr-runtime@main
-        with:
-          version: ${{ matrix.dapr == 'v1.18.12' && '1.18.12' || '1.19.3' }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/download-artifact@v8
-        if: matrix.dapr != 'released'
-        with:
-          name: daprd-${{ matrix.dapr }}
-          path: built
-          run-id: 52910867037
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Count
-        run: |
-          [ ! -f built/daprd ] || install -m 755 built/daprd "$HOME/.dapr/bin/daprd"
-          mkdir -p state && cp tests/integration/resources/statestore.yaml state/
-          for n in 1 2 3; do
-            case "$MODE" in
-              rerun-*) set -- experiment/rerun_target.py new "$n" state "${MODE#rerun-}" ;;
-              *later) set -- experiment/lost_later.py new "$n" state "$MODE" ;;
-              *) set -- experiment/lost_save.py new 1 "$n" state "$MODE" ;;
-            esac
-            timeout 300 uv run --project ../side --no-sync python "$@" 2>>stderr.log | tail -1 | tee -a result.jsonl
-          done
+      - run: uv sync --frozen --all-packages --group dev
+      - name: Run unit-tests
+        timeout-minutes: 20
+        shell: bash
+        run: uv run coverage run -m pytest tests -m "not e2e" --ignore=tests/integration --ignore=tests/examples --import-mode=importlib -o faulthandler_timeout=300
