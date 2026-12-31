@@ -22,13 +22,13 @@ jobs:
         with:
           repository: dapr/dapr
           ref: e402d519a45e59bf3b98db5ba3f5736a28f7c6c2
-          path: dapr
+          path: runtime-source
       - uses: actions/setup-go@v7
         with:
-          go-version-file: dapr/go.mod
+          go-version-file: runtime-source/go.mod
           cache: false
       - run: dapr init
-      - working-directory: dapr
+      - working-directory: runtime-source
         run: |
           CGO_ENABLED=0 go build -tags allcomponents -o ~/.dapr/bin/daprd ./cmd/daprd
       - name: The script of the issue, with the SDK of main
