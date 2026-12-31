@@ -5,27 +5,43 @@ on:
 permissions:
   contents: read
 jobs:
-  unit:
-    runs-on: ${{ matrix.os }}
+  issue:
+    runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26, windows-latest]
-        ref: [cd02153ec02b1fb1b8e9b5f23a8bafa9eec9c4a1]
-        include:
-          - os: windows-latest
-            ref: 71216aff90b5aa2da1f5699c39831b9fd56fdd82
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ matrix.ref }}
+          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.10'
-      - uses: astral-sh/setup-uv@v10.3.0
-      - run: uv sync --frozen --all-packages --group dev
-      - name: Run unit-tests
-        timeout-minutes: 20
-        shell: bash
-        run: uv run coverage run -m pytest tests -m "not e2e" --ignore=tests/integration --ignore=tests/examples --import-mode=importlib -o faulthandler_timeout=300
+          python-version: '3.13'
+      - uses: dapr/.github/.github/actions/setup-dapr-cli@main
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@v7
+        with:
+          repository: dapr/dapr
+          ref: e402d519a45e59bf3b98db5ba3f5736a28f7c6c2
+          path: dapr
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: dapr/go.mod
+          cache: false
+      - run: dapr init
+      - working-directory: dapr
+        run: |
+          CGO_ENABLED=0 go build -tags allcomponents -o ~/.dapr/bin/daprd ./cmd/daprd
+      - name: The script of the issue, with the SDK of main
+        run: |
+          cp experiment/issue_script.py "$RUNNER_TEMP/lost_save.py"
+          git checkout -q 71216aff90b5aa2da1f5699c39831b9fd56fdd82
+          pip install -q .
+          cd "$RUNNER_TEMP"
+          for n in 1 2 3; do
+            echo "== with a lost save, $n"
+            timeout 120 env DAPR_WORKFLOW_TEST_FAIL_TURN_SAVES=1 dapr run --app-id lost-save -- python lost_save.py > out.txt 2>&1 || true
+            grep 'started with' out.txt; grep -c 'TEST INJECTION' out.txt || true
+          done
+          echo "== without"
+          timeout 120 dapr run --app-id lost-save -- python lost_save.py > out.txt 2>&1 || true
+          grep 'started with' out.txt; tail -5 out.txt
