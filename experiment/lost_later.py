@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from datetime import timedelta
 
 from dapr.clients import DaprClient
@@ -37,6 +38,11 @@ def later(ctx, _):
     return (yield ctx.call_activity(slow, input=None))
 
 
+def fresh(f):
+    """A function can be registered only once in a process."""
+    return types.FunctionType(f.__code__, globals(), f.__name__)
+
+
 class Sidecar:
     def __init__(self, failed_saves):
         self.log = open(f'daprd-later-{side}-{number}-{failed_saves}.log', 'w')
@@ -47,9 +53,9 @@ class Sidecar:
             stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
         DaprClient(address=f'127.0.0.1:{GRPC}').close()
         self.runtime = WorkflowRuntime(host='127.0.0.1', port=str(GRPC))
-        self.runtime.register_workflow(later)
-        self.runtime.register_activity(quick)
-        self.runtime.register_activity(slow)
+        self.runtime.register_workflow(fresh(later))
+        self.runtime.register_activity(fresh(quick))
+        self.runtime.register_activity(fresh(slow))
         self.runtime.start()
         self.client = DaprWorkflowClient(host='127.0.0.1', port=str(GRPC))
 
