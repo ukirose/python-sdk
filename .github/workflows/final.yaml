@@ -40,8 +40,8 @@ jobs:
           for n in 1 2 3; do
             echo "== with a lost save, $n"
             timeout 120 env DAPR_WORKFLOW_TEST_FAIL_TURN_SAVES=1 dapr run --app-id lost-save -- python lost_save.py > out.txt 2>&1 || true
-            grep 'started with' out.txt; grep -c 'TEST INJECTION' out.txt || true
+            grep '== APP ==' out.txt | tail -25; grep -c 'TEST INJECTION' out.txt || true
           done
           echo "== without"
           timeout 120 dapr run --app-id lost-save -- python lost_save.py > out.txt 2>&1 || true
-          grep 'started with' out.txt; tail -5 out.txt
+          grep '== APP ==' out.txt | tail -25; tail -5 out.txt
