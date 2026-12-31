@@ -4,10 +4,22 @@ on:
     branches: [try-final]
 permissions:
   contents: read
+  actions: read
+env:
+  MAIN_REF: 71216aff90b5aa2da1f5699c39831b9fd56fdd82
+  OLD_REF: cd02153ec02b1fb1b8e9b5f23a8bafa9eec9c4a1
 jobs:
-  issue:
+  other-app:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        dapr: [v1.18.12, v1.19.3]
+        side: [main, old]
+        saves: [40]
+    env:
+      SIDE: ${{ matrix.side }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -15,33 +27,37 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
+      - uses: astral-sh/setup-uv@v10.3.0
+      - run: |
+          case "$SIDE" in main) ref="$MAIN_REF" ;; old) ref="$OLD_REF" ;; new) ref="$NEW_REF" ;; esac
+          git worktree add --detach ../side "$ref"
+          cd ../side && uv sync --frozen --all-packages --group dev
       - uses: dapr/.github/.github/actions/setup-dapr-cli@main
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/checkout@v7
+      - uses: dapr/.github/.github/actions/setup-dapr-runtime@main
         with:
-          repository: dapr/dapr
-          ref: e402d519a45e59bf3b98db5ba3f5736a28f7c6c2
-          path: runtime-source
-      - uses: actions/setup-go@v7
+          version: ${{ matrix.dapr == 'v1.18.12' && '1.18.12' || '1.19.3' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v8
         with:
-          go-version-file: runtime-source/go.mod
-          cache: false
-      - run: dapr init
-      - working-directory: runtime-source
+          name: daprd-${{ matrix.dapr }}
+          path: built
+          run-id: 52910867037
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Count
         run: |
-          CGO_ENABLED=0 go build -tags allcomponents -o ~/.dapr/bin/daprd ./cmd/daprd
-      - name: The script of the issue, with the SDK of main
-        run: |
-          cp experiment/issue_script.py "$RUNNER_TEMP/lost_save.py"
-          git checkout -q 71216aff90b5aa2da1f5699c39831b9fd56fdd82
-          pip install -q .
-          cd "$RUNNER_TEMP"
-          for n in 1 2 3; do
-            echo "== with a lost save, $n"
-            timeout 120 env DAPR_WORKFLOW_TEST_FAIL_TURN_SAVES=1 dapr run --app-id lost-save -- python lost_save.py > out.txt 2>&1 || true
-            grep -n 'started with [0-9a-f]*-' out.txt; wc -l < out.txt; grep -c 'TEST INJECTION' out.txt || true
+          install -m 755 built/daprd "$HOME/.dapr/bin/daprd"
+          mkdir -p state && cp tests/integration/resources/statestore.yaml state/
+          for n in 1 2; do
+            uv run --project ../side --no-sync python experiment/lost_other_app.py "$SIDE" ${{ matrix.saves }} "$n" state 2>>stderr.log | tail -1 | tee -a result.jsonl
           done
-          echo "== without"
-          timeout 120 dapr run --app-id lost-save -- python lost_save.py > out.txt 2>&1 || true
-          grep -n 'started with [0-9a-f]*-' out.txt; wc -l < out.txt; tail -5 out.txt
+          tail -5 stderr.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: other-${{ matrix.dapr }}-${{ matrix.side }}
+          path: |
+            result.jsonl
+            stderr.log
+            daprd-*.log
