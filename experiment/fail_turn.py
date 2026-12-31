@@ -1,4 +1,5 @@
 """Makes the first DAPR_WORKFLOW_TEST_FAIL_TURN_SAVES saves of a turn fail in a released daprd, like the switch on master.
+DAPR_EXPERIMENT_FAIL_SECONDS makes all saves fail for that time after the first one instead.
 Usage: fail_turn.py CHECKOUT_OF_DAPR"""
 import sys
 folder = f'{sys.argv[1]}/pkg/actors/targets/workflow/orchestrator'
@@ -21,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"sync/atomic"
+	"time"
 )
 
 var failTurnSavesLeft = func() *atomic.Int64 {
@@ -30,5 +32,17 @@ var failTurnSavesLeft = func() *atomic.Int64 {
 	return left
 }()
 
-func failTurnSaveForExperiment() bool { return failTurnSavesLeft.Add(-1) >= 0 }
+var (
+	failSeconds, _ = strconv.ParseInt(os.Getenv("DAPR_EXPERIMENT_FAIL_SECONDS"), 10, 64)
+	firstFailure   atomic.Int64
+)
+
+func failTurnSaveForExperiment() bool {
+	if failSeconds > 0 {
+		now := time.Now().Unix()
+		firstFailure.CompareAndSwap(0, now)
+		return now-firstFailure.Load() < failSeconds
+	}
+	return failTurnSavesLeft.Add(-1) >= 0
+}
 ''')

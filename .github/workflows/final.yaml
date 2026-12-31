@@ -9,7 +9,32 @@ env:
   MAIN_REF: 71216aff90b5aa2da1f5699c39831b9fd56fdd82
   OLD_REF: cd02153ec02b1fb1b8e9b5f23a8bafa9eec9c4a1
 jobs:
+  daprd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        dapr: [v1.18.12, v1.19.3]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: dapr/dapr
+          ref: ${{ matrix.dapr }}
+          path: runtime-source
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: runtime-source/go.mod
+          cache: false
+      - run: |
+          python experiment/fail_turn.py runtime-source
+          cd runtime-source && CGO_ENABLED=0 go build -tags allcomponents -o ../daprd ./cmd/daprd
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daprd-${{ matrix.dapr }}
+          path: daprd
   other-app:
+    needs: daprd
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -17,7 +42,7 @@ jobs:
       matrix:
         dapr: [v1.18.12, v1.19.3]
         side: [main, old]
-        saves: [40]
+        saves: [45]
     env:
       SIDE: ${{ matrix.side }}
     steps:
@@ -43,14 +68,12 @@ jobs:
         with:
           name: daprd-${{ matrix.dapr }}
           path: built
-          run-id: 52910867037
-          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Count
         run: |
           install -m 755 built/daprd "$HOME/.dapr/bin/daprd"
           mkdir -p state && cp tests/integration/resources/statestore.yaml state/
           for n in 1 2; do
-            uv run --project ../side --no-sync python experiment/lost_other_app.py "$SIDE" ${{ matrix.saves }} "$n" state 2>>stderr.log | tail -1 | tee -a result.jsonl
+            timeout 300 uv run --project ../side --no-sync python experiment/lost_other_app.py "$SIDE" ${{ matrix.saves }} "$n" state 2>>stderr.log | tail -1 | tee -a result.jsonl
           done
           tail -5 stderr.log
       - uses: actions/upload-artifact@v7
