@@ -7,6 +7,7 @@ permissions:
   actions: read
 env:
   MAIN_REF: 71216aff90b5aa2da1f5699c39831b9fd56fdd82
+  NEW_REF: ce4517429fb0e638fc55056b9caf69870ccdac32
   OLD_REF: cd02153ec02b1fb1b8e9b5f23a8bafa9eec9c4a1
 jobs:
   writes:
@@ -16,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         dapr: [v1.18.12, v1.19.3]
-        side: [main, old]
+        side: [new]
         mode: [other, same]
     env:
       SIDE: ${{ matrix.side }}
