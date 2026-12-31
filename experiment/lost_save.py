@@ -21,7 +21,7 @@ lock, starts = threading.Lock(), []
 def slow(ctx, _):
     with lock:
         starts.append([round(time.time() - began, 1), ctx.get_inner_context().task_execution_id])
-    time.sleep(8)
+    time.sleep(0.1 if mode == 'fast' else 8)
     return 'done'
 
 
@@ -48,7 +48,7 @@ def order(ctx, _):
     return (yield ctx.call_activity(charge, input=order_id))
 
 
-chosen = one_step if mode == 'plain' else order
+chosen = order if mode == 'order' else one_step
 
 
 env = {**os.environ, 'DAPR_WORKFLOW_TEST_FAIL_TURN_SAVES': failed_saves}
@@ -75,6 +75,8 @@ try:
     time.sleep(12)  # a second delivery may still start after the workflow has ended
     client.close()
     runtime.shutdown()
+except TimeoutError:
+    status = 'NOT FINISHED after 90 s'
 finally:
     os.killpg(sidecar.pid, signal.SIGTERM)
     try:

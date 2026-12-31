@@ -15,6 +15,7 @@ from dapr.conf import settings
 from dapr.ext.workflow import DaprWorkflowClient, WorkflowRuntime
 
 side, number, resources = sys.argv[1], sys.argv[2], sys.argv[3]
+mode = sys.argv[4]  # later or fastlater
 HTTP, GRPC = 13500, 13501
 lock, starts, quicks = threading.Lock(), [], []
 settings.DAPR_HTTP_PORT = HTTP
@@ -28,7 +29,7 @@ def quick(ctx, _):
 def slow(ctx, _):
     with lock:
         starts.append([time.time(), ctx.get_inner_context().task_execution_id])
-    time.sleep(8)
+    time.sleep(0.1 if mode == 'fastlater' else 8)
     return 'done'
 
 
@@ -85,13 +86,13 @@ finally:
 restarted = time.time()
 sidecar = Sidecar(1)
 try:
-    state = sidecar.client.wait_for_workflow_completion(instance, timeout_in_seconds=120)
+    state = sidecar.client.wait_for_workflow_completion(instance, timeout_in_seconds=110)
     status = f'{state.runtime_status.name} {state.serialized_output}' if state else status
     time.sleep(12)  # a second delivery may still start after the workflow has ended
 except TimeoutError:
-    status = 'NOT FINISHED after 120 s'
+    status = 'NOT FINISHED after 110 s'
 finally:
     injected.append(sidecar.stop())
-print(json.dumps({'mode': 'later', 'side': side, 'run': int(number), 'injected': injected, 'status': status,
+print(json.dumps({'mode': mode, 'side': side, 'run': int(number), 'injected': injected, 'status': status,
                   'quick': len(quicks), 'starts': len(starts), 'ids': len({i for _, i in starts}),
                   'later_turn': all(t > restarted for t, _ in starts), 'detail': [[round(t - restarted, 1), i] for t, i in starts]}), flush=True)
