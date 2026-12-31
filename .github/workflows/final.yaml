@@ -33,7 +33,7 @@ jobs:
       max-parallel: 20
       matrix:
         n: [1, 2, 3]
-        outage: [9 300, 9 2000, 15 2000]
+        outage: [9 100, 9 300, 15 300]
         dapr: [released, final]
     steps:
       - uses: actions/checkout@v7

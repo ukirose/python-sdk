@@ -19,7 +19,16 @@ await using var scope = host.Services.CreateAsyncScope();
 var client = scope.ServiceProvider.GetRequiredService<DaprWorkflowClient>();
 await Task.Delay(3000);
 var began = DateTime.UtcNow;
-var id = await client.ScheduleNewWorkflowAsync(nameof(Flow), null, args[1]);
+const string id = "trial";
+try
+{
+    await client.ScheduleNewWorkflowAsync(nameof(Flow), id, args[1]);
+}
+catch (Exception e) when (File.Exists("flow.pid"))
+{
+    // The daprd was stopped before it answered this call. The workflow is there already.
+    Console.WriteLine($"SCHEDULE {e.GetType().Name}");
+}
 Console.WriteLine("SCHEDULED");
 using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(int.Parse(Environment.GetEnvironmentVariable("TRIAL_WAIT") ?? "148")));
 while (true)

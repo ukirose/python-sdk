@@ -12,5 +12,6 @@ wait $pid; echo "daprd ended with $?"
 rows=$(docker exec dapr_redis redis-cli --scan --pattern '*history*' | wc -l)
 sleep 35; daprd
 timeout 330 bash -c "until grep -q RESULT app.log; do sleep 1; done"
+kill -0 $app 2>/dev/null || grep -q RESULT app.log || echo "the client ended without a result"
 kill -INT $app $other $pid; wait
 echo "signal $signal, $activities activities: $(grep -o 'RESULT.*' app.log | head -1) | history rows at the stop $rows | starts $(grep -c 'START ' other.log), activities $(grep -o 'START .*' other.log | sort -u | wc -l), dropped $(grep -c 'its scheduling did not become durable' flow.log)" | tee result.txt
