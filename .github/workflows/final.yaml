@@ -1,7 +1,7 @@
-name: how long it hangs, and longer outages
+name: the load of many refused results
 on:
   push:
-    branches: [try-final]
+    branches: [try-load]
 permissions:
   contents: read
   actions: read
@@ -10,45 +10,20 @@ env:
   OLD_REF: cd02153ec02b1fb1b8e9b5f23a8bafa9eec9c4a1
   DAPR_REF: e402d519a45e59bf3b98db5ba3f5736a28f7c6c2
 jobs:
-  daprd:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      matrix:
-        kind: [asis, kept]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
-        with:
-          repository: dapr/dapr
-          ref: ${{ env.DAPR_REF }}
-          path: runtime-source
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: runtime-source/go.mod
-          cache: false
-      - run: |
-          [ "${{ matrix.kind }}" = asis ] || python experiment/keep_refusal.py runtime-source
-          git -C runtime-source diff
-          cd runtime-source && CGO_ENABLED=0 go build -tags allcomponents -o ../daprd ./cmd/daprd
-      - uses: actions/upload-artifact@v7
-        with:
-          name: daprd-${{ matrix.kind }}
-          path: daprd
   writes:
-    needs: daprd
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         kind: [asis, kept]
-        side: [old]
+        side: [main]
         mode: [other]
-        saves: [45, 120, 300]
+        saves: [300]
+        n: [1, 2, 3, 4, 5]
     env:
       SIDE: ${{ matrix.side }}
-      WAIT: ${{ matrix.saves == 45 && '900' || '300' }}
+      WAIT: '400'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -72,18 +47,20 @@ jobs:
         with:
           name: daprd-${{ matrix.kind }}
           path: built
+          run-id: 52960792196
+          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Count
         run: |
           install -m 755 built/daprd "$HOME/.dapr/bin/daprd"
           mkdir -p state && cp tests/integration/resources/statestore.yaml state/
-          for n in 1; do
+          for n in ${{ matrix.n }}; do
             timeout 1300 uv run --project ../side --no-sync python experiment/lost_writes.py "$SIDE" ${{ matrix.mode }} ${{ matrix.saves }} "$n" state 2>>stderr.log | tail -1 | tee -a result.jsonl
           done
           grep -v WARNING stderr.log | tail -8
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: writes-${{ matrix.kind }}-${{ matrix.side }}-${{ matrix.mode }}-${{ matrix.saves }}
+          name: writes-${{ matrix.kind }}-${{ matrix.side }}-${{ matrix.mode }}-${{ matrix.saves }}-${{ matrix.n }}
           path: |
             result.jsonl
             stderr.log
