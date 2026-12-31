@@ -21,7 +21,7 @@ await Task.Delay(3000);
 var began = DateTime.UtcNow;
 var id = await client.ScheduleNewWorkflowAsync(nameof(Flow), null, args[1]);
 Console.WriteLine("SCHEDULED");
-using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(148));
+using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(int.Parse(Environment.GetEnvironmentVariable("TRIAL_WAIT") ?? "148")));
 while (true)
 {
     try
