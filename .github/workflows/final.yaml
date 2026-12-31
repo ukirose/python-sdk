@@ -1,21 +1,38 @@
-name: outages of different length, .NET SDK 1.19.0
+name: the final commit, also beside a released daprd
 on:
   push:
-    branches: [try-outage]
+    branches: [try-mixed]
 permissions:
   contents: read
-  actions: read
 jobs:
-  outage:
+  daprd:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ukirose/dapr
+          ref: 7c46ff8ece00c0e4e3f36c06310ec32bd453dec7
+          path: runtime-source
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: runtime-source/go.mod
+          cache: false
+      - run: cd runtime-source && CGO_ENABLED=0 go build -tags allcomponents -o ../daprd ./cmd/daprd
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daprd-final
+          path: daprd
+  mixed:
+    needs: daprd
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
-      max-parallel: 20
       matrix:
-        n: [1, 2, 3, 4, 5]
-        outage: [45 refuse, 75 refuse, 105 refuse, 300 refuse, 45 hang, 75 hang]
-        dapr: [asis, kept]
+        n: [1, 2, 3]
+        flow: [final, released]
+        other: [final, released]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -31,19 +48,21 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/download-artifact@v8
         with:
-          name: daprd-${{ matrix.dapr }}
-          path: built
-          run-id: 52960792196
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          name: daprd-final
+          path: built/final
       - name: Count
+        env:
+          FLOW_DAPRD: ${{ github.workspace }}/built/${{ matrix.flow }}/daprd
+          OTHER_DAPRD: ${{ github.workspace }}/built/${{ matrix.other }}/daprd
         run: |
-          install -m 755 built/daprd "$HOME/.dapr/bin/daprd"
+          mkdir -p built/released && cp "$HOME/.dapr/bin/daprd" built/released/daprd
           cd experiment/dotnet && mkdir -p state && cp ../../tests/integration/resources/statestore.yaml state/
-          ./run.sh ${{ matrix.outage }}
+          ./run.sh 45 refuse
+          grep -hoE 'version [^ ]+ -- commit [0-9a-f]+' flow.log other.log | sort | uniq -c || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: outage-${{ matrix.dapr }}-${{ matrix.outage }}-${{ matrix.n }}
+          name: mixed-${{ matrix.flow }}-${{ matrix.other }}-${{ matrix.n }}
           path: |
             experiment/dotnet/*.log
             experiment/dotnet/*.txt
