@@ -22,14 +22,25 @@ var began = DateTime.UtcNow;
 var id = await client.ScheduleNewWorkflowAsync(nameof(Flow), null, args[1]);
 Console.WriteLine("SCHEDULED");
 using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(148));
-try
+while (true)
 {
-    var state = await client.WaitForWorkflowCompletionAsync(id, cancellation: wait.Token);
-    Console.WriteLine($"RESULT {state.RuntimeStatus} after {(DateTime.UtcNow - began).TotalSeconds:F0} s");
-}
-catch (Exception e)
-{
-    Console.WriteLine($"RESULT not finished after {(DateTime.UtcNow - began).TotalSeconds:F0} s: {e.GetType().Name}");
+    try
+    {
+        var state = await client.WaitForWorkflowCompletionAsync(id, cancellation: wait.Token);
+        Console.WriteLine($"RESULT {state.RuntimeStatus} after {(DateTime.UtcNow - began).TotalSeconds:F0} s");
+        return;
+    }
+    catch (Exception e) when (!wait.IsCancellationRequested)
+    {
+        // The sidecar cannot read the state while Redis refuses. Ask again.
+        Console.WriteLine($"WAIT {e.GetType().Name}");
+        await Task.Delay(2000);
+    }
+    catch (Exception e)
+    {
+        Console.WriteLine($"RESULT not finished after {(DateTime.UtcNow - began).TotalSeconds:F0} s: {e.GetType().Name}");
+        return;
+    }
 }
 
 public sealed class Flow : Workflow<string, string>
