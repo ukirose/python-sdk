@@ -1,12 +1,31 @@
-name: outages of different length, .NET SDK 1.19.0
+name: the final commit, outages of different length
 on:
   push:
-    branches: [try-outage]
+    branches: [try-outage-2]
 permissions:
   contents: read
   actions: read
 jobs:
+  daprd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ukirose/dapr
+          ref: 5682d5593f1b846e52fa44164f74c97b7452a4a0
+          path: runtime-source
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: runtime-source/go.mod
+          cache: false
+      - run: cd runtime-source && CGO_ENABLED=0 go build -tags allcomponents -o ../daprd ./cmd/daprd
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daprd-final
+          path: daprd
   outage:
+    needs: daprd
     runs-on: ubuntu-latest
     timeout-minutes: 18
     strategy:
@@ -15,7 +34,7 @@ jobs:
       matrix:
         n: [1, 2, 3, 4, 5]
         outage: [45 refuse, 75 refuse, 105 refuse, 300 refuse, 45 hang, 75 hang]
-        dapr: [asis, kept]
+        dapr: [final]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v5
@@ -33,8 +52,6 @@ jobs:
         with:
           name: daprd-${{ matrix.dapr }}
           path: built
-          run-id: 52960792196
-          github-token: ${{ secrets.GITHUB_TOKEN }}
       - name: Count
         run: |
           install -m 755 built/daprd "$HOME/.dapr/bin/daprd"
