@@ -4,45 +4,28 @@ on:
     branches: [try-final]
 permissions:
   contents: read
-env:
-  MAIN_REF: 71216aff90b5aa2da1f5699c39831b9fd56fdd82
-  FIX_REF: cd02153ec02b1fb1b8e9b5f23a8bafa9eec9c4a1
 jobs:
-  rerun:
-    runs-on: ubuntu-latest
+  unit:
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        side: [main, fix]
-        mode: [plain, again]
-    env:
-      SIDE: ${{ matrix.side }}
-      MODE: ${{ matrix.mode }}
+        os: [macos-15, macos-26, windows-latest]
+        ref: [cd02153ec02b1fb1b8e9b5f23a8bafa9eec9c4a1]
+        include:
+          - os: windows-latest
+            ref: 71216aff90b5aa2da1f5699c39831b9fd56fdd82
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          ref: ${{ matrix.ref }}
       - uses: actions/setup-python@v7
         with:
-          python-version: '3.13'
+          python-version: '3.10'
       - uses: astral-sh/setup-uv@v10.3.0
-      - name: Checkout of the side
-        run: |
-          ref="$FIX_REF"; [ "$SIDE" != main ] || ref="$MAIN_REF"
-          git worktree add --detach ../side "$ref"
-          cd ../side && uv sync --frozen --all-packages --group dev
-      - uses: dapr/.github/.github/actions/setup-dapr-cli@main
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: dapr/.github/.github/actions/setup-dapr-runtime@main
-        with:
-          version: 1.19.3
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Rerun twice into one ID
-        run: |
-          "$HOME/.dapr/bin/daprd" --version
-          mkdir -p state && cp tests/integration/resources/statestore.yaml state/
-          for n in 1 2 3; do
-            uv run --project ../side --no-sync python experiment/rerun_target.py "$SIDE" "$n" state "$MODE" | tail -1 | tee -a result.jsonl
-          done
+      - run: uv sync --frozen --all-packages --group dev
+      - name: Run unit-tests
+        timeout-minutes: 20
+        shell: bash
+        run: uv run coverage run -m pytest tests -m "not e2e" --ignore=tests/integration --ignore=tests/examples --import-mode=importlib -o faulthandler_timeout=300
