@@ -1,0 +1,102 @@
+name: save first, the cost of a normal turn
+on:
+  push:
+    branches: [bench-cost, bench-cost-smoke]
+  workflow_dispatch:
+    inputs:
+      part:
+        type: choice
+        options: [cost-smoke, cost]
+permissions:
+  contents: read
+env:
+  PART: ${{ inputs.part || (github.ref_name == 'bench-cost-smoke' && 'cost-smoke' || 'cost') }}
+defaults:
+  run:
+    working-directory: experiment/save-first
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      matrix: ${{ steps.refs.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The list of jobs and the commits
+        id: refs
+        run: |
+          sha256sum -c scripts.sha256
+          python3 -m unittest test_judge
+          ./refs.sh PROTOTYPE_REF
+          echo "matrix=$(python3 cases.py "$PART")" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/dapr
+          ref: ${{ env.PROTOTYPE_REF }}
+          path: runtime-source
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: runtime-source/go.mod
+          cache: false
+      - run: ./build.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin
+          path: bin
+          retention-days: 7
+  measure:
+    needs: build
+    name: ${{ matrix.job }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
+    env:
+      BIN: ${{ github.workspace }}/bin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: bin
+          path: bin
+      - run: ./refs.sh && chmod +x "$BIN"/*
+      - name: Measure
+        run: |
+          ./stack.sh start out/stack ${{ matrix.store }}
+          "$BIN/bench" -daprd "$BIN/daprd" -job ${{ matrix.job }} -store ${{ matrix.store }} -fast=${{ matrix.fast == 'on' }} \
+            -width ${{ matrix.width }} -together ${{ matrix.together }} -sides ${{ matrix.sides }} \
+            -pairs ${{ matrix.pairs }} -seconds ${{ matrix.seconds }} -folder out
+          ./stack.sh stop out/stack
+          { nproc; cat /proc/loadavg; sha256sum "$BIN"/*; } | tee out/machine.txt
+      - name: Can the file be used
+        run: python3 judge.py check out/${{ matrix.job }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: result-${{ matrix.job }}
+          overwrite: true
+          path: |
+            experiment/save-first/out/*.jsonl
+            experiment/save-first/out/*.txt
+            experiment/save-first/out/*.log
+            experiment/save-first/out/stack/*.log
+  judge:
+    needs: [build, measure]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: result-*
+          path: results
+      - name: Judge
+        if: env.PART == 'cost'
+        run: |
+          code=0; python3 judge.py cost "$GITHUB_WORKSPACE/results" > judged.md || code=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < judged.md
+          # 1 is a judged result that is not clear. Only 2, something is missing, is a failure of the run.
+          [ "$code" -lt 2 ]

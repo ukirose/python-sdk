@@ -1,0 +1,164 @@
+name: save first, outages and restarts
+on:
+  push:
+    branches: [bench-failures, bench-aside]
+  workflow_dispatch:
+    inputs:
+      part:
+        type: choice
+        options: [failures, aside]
+permissions:
+  contents: read
+env:
+  PART: ${{ inputs.part || (github.ref_name == 'bench-aside' && 'aside' || 'failures') }}
+defaults:
+  run:
+    working-directory: experiment/save-first
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      outages: ${{ steps.refs.outputs.outages }}
+      restarts: ${{ steps.refs.outputs.restarts }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The lists of jobs and the commits
+        id: refs
+        run: |
+          sha256sum -c scripts.sha256
+          python3 -m unittest test_judge
+          ./refs.sh PROTOTYPE_REF
+          prefix=''; [ "$PART" = failures ] || prefix=aside-
+          for part in outages restarts; do echo "$part=$(python3 cases.py "$prefix$part")" >> "$GITHUB_OUTPUT"; done
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/dapr
+          ref: ${{ env.PROTOTYPE_REF }}
+          path: runtime-source
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/dapr
+          ref: ${{ env.MASTER_REF }}
+          path: master-source
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: runtime-source/go.mod
+          cache: false
+      - run: ./build.sh master
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet publish dotnet -c Release -o "$GITHUB_WORKSPACE/bin/trial"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin
+          path: bin
+          retention-days: 7
+  pilot:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      kill_at: ${{ steps.pilot.outputs.kill_at }}
+    env:
+      BIN: ${{ github.workspace }}/bin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/download-artifact@v8
+        with:
+          name: bin
+          path: bin
+      - run: ./refs.sh && chmod +x "$BIN"/* "$BIN/trial/trial"
+      - id: pilot
+        run: python3 failure.py pilot
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: result-pilot
+          overwrite: true
+          path: |
+            experiment/save-first/results
+            experiment/save-first/logs/**/*.log
+  outage:
+    needs: build
+    name: ${{ matrix.job }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix: ${{ fromJSON(needs.build.outputs.outages) }}
+    env:
+      BIN: ${{ github.workspace }}/bin
+    steps: &steps
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v5
+        if: matrix.app == 'dotnet'
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v7
+        if: matrix.app == 'python'
+        with:
+          python-version: '3.13'
+      - uses: astral-sh/setup-uv@v10.3.0
+        if: matrix.app == 'python'
+      - uses: actions/download-artifact@v8
+        with:
+          name: bin
+          path: bin
+      - run: ./refs.sh && chmod +x "$BIN"/* "$BIN/trial/trial"
+      - uses: actions/checkout@v7
+        if: matrix.app == 'python'
+        with:
+          repository: dapr/python-sdk
+          ref: ${{ env.PYTHON_SDK_REF }}
+          path: sdk
+      - run: uv sync --project "$GITHUB_WORKSPACE/sdk" --frozen --all-packages --group dev
+        if: matrix.app == 'python'
+      - name: One pair
+        run: |
+          ${{ matrix.app == 'python' && 'uv run --project "$GITHUB_WORKSPACE/sdk" --no-sync python' || 'python3' }} failure.py trial ${{ matrix.job }}
+      - name: Can the file be used
+        run: python3 judge.py check results/${{ matrix.job }}.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: result-${{ matrix.job }}
+          overwrite: true
+          path: |
+            experiment/save-first/results
+            experiment/save-first/logs/**/*.log
+  restart:
+    needs: [build, pilot]
+    name: ${{ matrix.job }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix: ${{ fromJSON(needs.build.outputs.restarts) }}
+    env:
+      BIN: ${{ github.workspace }}/bin
+      KILL_AT: ${{ needs.pilot.outputs.kill_at }}
+    steps: *steps
+  judge:
+    needs: [build, pilot, outage, restart]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: result-*
+          path: results
+      - name: Judge
+        run: |
+          code=0; python3 judge.py "$PART" "$GITHUB_WORKSPACE/results" > judged.md || code=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < judged.md
+          # 1 is a judged result that is not clear. Only 2, something is missing, is a failure of the run.
+          [ "$code" -lt 2 ]

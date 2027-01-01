@@ -1,4 +1,5 @@
-// The released .NET SDK in the same trial as lost_writes.py. Usage: trial flow OTHER_APP | trial other
+// The released .NET SDK. Usage: trial flow OTHER_APP ACTIVITIES | trial other
+// The lines START, STOPPED, SCHEDULED and RESULT are read by failure.py. python_app.py writes the same ones.
 using Dapr.Workflow;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -22,7 +23,7 @@ var began = DateTime.UtcNow;
 const string id = "trial";
 try
 {
-    await client.ScheduleNewWorkflowAsync(nameof(Flow), id, args[1]);
+    await client.ScheduleNewWorkflowAsync(nameof(Flow), id, new Work(args[1], int.Parse(args[2])));
 }
 catch (Exception e) when (File.Exists("flow.pid"))
 {
@@ -30,40 +31,39 @@ catch (Exception e) when (File.Exists("flow.pid"))
     Console.WriteLine($"SCHEDULE {e.GetType().Name}");
 }
 Console.WriteLine("SCHEDULED");
-using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(int.Parse(Environment.GetEnvironmentVariable("TRIAL_WAIT") ?? "148")));
+using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(int.Parse(Environment.GetEnvironmentVariable("TRIAL_WAIT")!)));
 while (true)
 {
     try
     {
         var state = await client.WaitForWorkflowCompletionAsync(id, cancellation: wait.Token);
-        Console.WriteLine($"RESULT {state.RuntimeStatus} after {(DateTime.UtcNow - began).TotalSeconds:F0} s");
+        Console.WriteLine($"RESULT {state.RuntimeStatus} after {(DateTime.UtcNow - began).TotalSeconds:F1} s");
         return;
     }
     catch (Exception e) when (!wait.IsCancellationRequested)
     {
-        // The sidecar cannot read the state while Redis refuses. Ask again.
+        // The sidecar cannot answer now. Ask again.
         Console.WriteLine($"WAIT {e.GetType().Name}");
         await Task.Delay(2000);
     }
     catch (Exception e)
     {
-        Console.WriteLine($"RESULT not finished after {(DateTime.UtcNow - began).TotalSeconds:F0} s: {e.GetType().Name}");
+        Console.WriteLine($"RESULT UNFINISHED after {(DateTime.UtcNow - began).TotalSeconds:F1} s: {e.GetType().Name}");
         return;
     }
 }
 
-public sealed class Flow : Workflow<string, string>
+public sealed record Work(string App, int Activities);
+
+// One activity comes after a timer of 6 seconds, so that the store already refuses. Many are sent in the first turn.
+public sealed class Flow : Workflow<Work, int>
 {
-    public override async Task<string> RunAsync(WorkflowContext context, string other)
+    public override async Task<int> RunAsync(WorkflowContext context, Work work)
     {
-        var fanOut = other.Split('|');
-        if (fanOut.Length == 2)
-        {
-            var calls = Enumerable.Range(0, int.Parse(fanOut[1])).Select(i => context.CallActivityAsync<string>(nameof(Quick), $"{i}", new WorkflowTaskOptions(TargetAppId: fanOut[0])));
-            return $"{(await Task.WhenAll(calls)).Length}";
-        }
-        await context.CreateTimer(TimeSpan.FromSeconds(6));
-        return await context.CallActivityAsync<string>(nameof(Quick), "x", new WorkflowTaskOptions(TargetAppId: other));
+        if (work.Activities == 1) await context.CreateTimer(TimeSpan.FromSeconds(6));
+        var calls = Enumerable.Range(0, work.Activities).Select(i =>
+            context.CallActivityAsync<string>(nameof(Quick), $"{i}", new WorkflowTaskOptions(TargetAppId: work.App)));
+        return (await Task.WhenAll(calls)).Length;
     }
 }
 
@@ -71,21 +71,21 @@ public sealed class Quick : WorkflowActivity<string, string>
 {
     public override async Task<string> RunAsync(WorkflowActivityContext context, string input)
     {
-        Stop.Once();
+        Stop.Count();
         Console.WriteLine($"START {context.TaskExecutionKey}");
         await Task.Delay(100);
         return "done";
     }
 }
 
-// The first activity stops the daprd of the workflow, whose process id is in flow.pid, with the signal STOP_SIGNAL.
+// The start number KILL_AT stops the daprd of the workflow, whose process id is in flow.pid, with the signal STOP_SIGNAL.
 public static class Stop
 {
-    private static int done;
+    private static int starts;
     [System.Runtime.InteropServices.DllImport("libc")] private static extern int kill(int pid, int signal);
-    public static void Once()
+    public static void Count()
     {
-        if (!File.Exists("flow.pid") || Interlocked.Exchange(ref done, 1) != 0) return;
+        if (Interlocked.Increment(ref starts).ToString() != Environment.GetEnvironmentVariable("KILL_AT")) return;
         var result = kill(int.Parse(File.ReadAllText("flow.pid")), int.Parse(Environment.GetEnvironmentVariable("STOP_SIGNAL")!));
         Console.WriteLine($"STOPPED {result}");
     }
